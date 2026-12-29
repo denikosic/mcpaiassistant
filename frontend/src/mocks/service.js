@@ -225,8 +225,10 @@ export const mockService = {
     await pause();
     return load().users;
   },
-  async chat(prompt) {
+  async cancelChat() {},
+  async chat(prompt, { signal } = {}) {
     await new Promise(resolve => setTimeout(resolve, 700));
+    signal?.throwIfAborted();
     const text = prompt.toLocaleLowerCase('bs-BA');
     const budget = text.match(/(?:do|ispod|budžet|under|below|max)\s*(\d+)/)?.[1];
     let catalog = await this.products();

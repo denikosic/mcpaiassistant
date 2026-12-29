@@ -4,6 +4,8 @@ import com.aishop.backend.dto.*;
 import com.aishop.backend.exception.ConflictException;
 import com.aishop.backend.exception.NotFoundException;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -19,12 +21,14 @@ public class AiConversationService {
   static final int STALE_CLAIM_SECONDS = 120;
   static final String IN_PROGRESS =
       "Ova poruka se već obrađuje. Sačekajte odgovor prije ponovnog slanja.";
+  static final String CANCELLED = "Odgovor je zaustavljen.";
 
   private final JdbcTemplate db;
   private final AiChatService chat;
   private final PendingCartActionService pending;
   private final ObjectMapper mapper;
   private final TransactionTemplate transaction;
+  private final ConcurrentMap<RequestRef, ActiveRequest> active = new ConcurrentHashMap<>();
 
   public AiConversationService(
       JdbcTemplate db,
@@ -37,6 +41,25 @@ public class AiConversationService {
     this.pending = pending;
     this.mapper = mapper;
     this.transaction = new TransactionTemplate(transactionManager);
+  }
+
+  private record RequestRef(long conversationId, String key) {}
+
+  private static final class ActiveRequest {
+    private Thread worker = Thread.currentThread();
+    private boolean cancelled;
+
+    synchronized void cancel() {
+      if (worker == null) return;
+      cancelled = true;
+      worker.interrupt();
+    }
+
+    synchronized boolean finish() {
+      worker = null;
+      Thread.interrupted();
+      return cancelled;
+    }
   }
 
   public record Conversation(long id, String title, String createdAt, String updatedAt) {}
@@ -148,6 +171,24 @@ public class AiConversationService {
     AiChatResponse winner = claim(id, key);
     if (winner != null) return winner;
 
+    RequestRef ref = new RequestRef(id, key);
+    ActiveRequest running = new ActiveRequest();
+    active.put(ref, running);
+    try {
+      return answer(user, id, token, request, key, running);
+    } finally {
+      active.remove(ref, running);
+    }
+  }
+
+  public void cancel(long user, long id, UUID requestKey) {
+    owned(user, id, false);
+    ActiveRequest running = active.get(new RequestRef(id, requestKey.toString()));
+    if (running != null) running.cancel();
+  }
+
+  private AiChatResponse answer(
+      long user, long id, String token, AiChatRequest request, String key, ActiveRequest running) {
     AiChatResponse response;
     try {
       var history =
@@ -161,11 +202,27 @@ public class AiConversationService {
               ? chat.chat(request.message(), token, user, history)
               : chat.prepareCartAction(user, request.cartAction());
     } catch (RuntimeException ex) {
+      boolean cancelled = running.finish();
       release(id, key);
+      if (cancelled) throw new ConflictException(CANCELLED);
       throw ex;
     }
 
+    synchronized (running) {
+      boolean cancelled = running.finish();
+      return save(user, id, request, key, response, cancelled);
+    }
+  }
+
+  private AiChatResponse save(
+      long user,
+      long id,
+      AiChatRequest request,
+      String key,
+      AiChatResponse response,
+      boolean cancelled) {
     try {
+      if (cancelled) throw new ConflictException(CANCELLED);
       transaction.executeWithoutResult(status -> {
         owned(user, id, true);
         db.update(

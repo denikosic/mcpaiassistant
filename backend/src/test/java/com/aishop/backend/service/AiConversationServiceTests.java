@@ -7,6 +7,10 @@ import static org.mockito.Mockito.*;
 import com.aishop.backend.dto.*;
 import com.aishop.backend.exception.ApiException;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DuplicateKeyException;
@@ -305,6 +309,61 @@ class AiConversationServiceTests {
         ApiException.class,
         () -> service.send(7, 10, "token", new AiChatRequest("Dodaj laptop", null, null), key));
     verify(pending).revoke(7L, "action-2");
+    verify(db, never()).update(contains("'user'"), any(), any());
+  }
+
+  @Test
+  void cancellationInterruptsTheModelAndSavesNothing() throws Exception {
+    own(7);
+    when(db.query(contains("TOP (24)"), any(RowMapper.class), eq(10L)))
+        .thenReturn(new ArrayList<>());
+    var started = new CountDownLatch(1);
+    when(chat.chat(any(), any(), any(), any()))
+        .thenAnswer(inv -> {
+          started.countDown();
+          try {
+            Thread.sleep(10_000);
+          } catch (InterruptedException ex) {
+            throw new IllegalStateException(ex);
+          }
+          return new AiChatResponse("Prekasno");
+        });
+    UUID key = UUID.randomUUID();
+    try (var executor = Executors.newSingleThreadExecutor()) {
+      var result =
+          executor.submit(() ->
+              service.send(7, 10, "token", new AiChatRequest("Imate li laptop?", null, null), key));
+      assertTrue(started.await(5, TimeUnit.SECONDS));
+      assertThrows(ApiException.class, () -> service.cancel(8, 10, key));
+      service.cancel(7, 10, key);
+      var failure = assertThrows(ExecutionException.class, () -> result.get(5, TimeUnit.SECONDS));
+      assertEquals(
+          409, assertInstanceOf(ApiException.class, failure.getCause()).getStatusCode().value());
+      assertFalse(executor.submit(() -> Thread.currentThread().isInterrupted()).get());
+    }
+    verify(db).update(contains("DELETE FROM dbo.ai_chat_requests"), eq(10L), eq(key.toString()));
+    verify(db, never()).update(contains("'user'"), any(), any());
+  }
+
+  @Test
+  void cancellationRevokesAProposalThatWasAlreadyPrepared() {
+    own(7);
+    when(db.query(contains("TOP (24)"), any(RowMapper.class), eq(10L)))
+        .thenReturn(new ArrayList<>());
+    var proposal =
+        new AiChatResponse.PendingActionResponse(
+            "action-3", "ADD", 41L, null, 1, "2026-12-13T10:10:00Z", "PENDING_CONFIRMATION");
+    UUID key = UUID.randomUUID();
+    when(chat.chat(any(), any(), any(), any()))
+        .thenAnswer(inv -> {
+          service.cancel(7, 10, key);
+          return new AiChatResponse("Potvrdite", proposal, List.of(proposal));
+        });
+    assertThrows(
+        ApiException.class,
+        () -> service.send(7, 10, "token", new AiChatRequest("Dodaj laptop", null, null), key));
+    assertFalse(Thread.currentThread().isInterrupted());
+    verify(pending).revoke(7L, "action-3");
     verify(db, never()).update(contains("'user'"), any(), any());
   }
 }

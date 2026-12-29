@@ -67,6 +67,9 @@
 .storefront-theme .message p{background:#f4f4f4;color:#333;border-color:var(--ui-border)}
 .storefront-theme .message.user p{background:#242424;color:white;border-color:#242424}
 .storefront-theme .chat-input button{background:var(--ui-ink);color:white}
+.storefront-theme.aishop-ui .chat-input>.btn{display:grid;place-items:center;flex:none;width:44px;height:44px;min-height:44px;padding:0;border-radius:50%}
+.storefront-theme .chat-stopped{display:flex;align-items:center;gap:12px;margin:8px 0 20px;color:var(--ui-muted);font-size:13px;text-align:center}
+.storefront-theme .chat-stopped::before,.storefront-theme .chat-stopped::after{content:"";flex:1;height:1px;background:var(--ui-border)}
 .storefront-theme .chat-input textarea{border-color:var(--ui-border)}
 .storefront-theme .recommendations .product-image{height:120px;padding:12px}
 .storefront-theme .recommendations .product-info{padding:12px}

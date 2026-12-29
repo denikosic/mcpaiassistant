@@ -153,6 +153,7 @@ export const messages = {
   "Message the shopping assistant": "Poruka AI asistentu",
   "I’m looking for something that…": "Napišite poruku…",
   "Send message": "Pošalji poruku",
+  "Stop response": "Zaustavi odgovor",
   "Recommendations are guidance. Always check product details before ordering.": "Provjerite specifikacije proizvoda prije naručivanja.",
   "Password recovery is not available in this development build. Use a demo account or contact your administrator.": "Oporavak lozinke nije dostupan u probnoj verziji. Koristite probni račun.",
   "Names are required and password must be at most 72 UTF-8 bytes.": "Unesite ime i prezime. Lozinka može sadržavati najviše 72 UTF-8 bajta.",

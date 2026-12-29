@@ -121,10 +121,11 @@ export function createApiService({ baseURL = '/api', adapter, now = () => Date.n
     async chat(message, options = {}) {
       authenticated()
       const history = (options.history ?? []).slice(-12).map(({ role, content }) => ({ role, content: content.slice(0, 6000) }))
-      const response = validate(aiResponseSchema, (await http.post(options.conversationId ? `/ai/conversations/${options.conversationId}/chat` : '/ai/chat', { message, cartAction: options.cartAction ?? null, history }, { timeout: 180000, headers: options.requestId ? { 'X-Chat-Request-ID': options.requestId } : {} })).data)
+      const response = validate(aiResponseSchema, (await http.post(options.conversationId ? `/ai/conversations/${options.conversationId}/chat` : '/ai/chat', { message, cartAction: options.cartAction ?? null, history }, { timeout: 180000, signal: options.signal, headers: options.requestId ? { 'X-Chat-Request-ID': options.requestId } : {} })).data)
       const actions = response.pendingActions?.length ? response.pendingActions : response.pendingAction ? [response.pendingAction] : []
       return { content: response.reply, pendingActions: [...new Map(actions.map(action => [action.actionId, action])).values()] }
     },
+    async cancelChat(conversationId, requestId) { authenticated(); await http.delete(`/ai/conversations/${conversationId}/chat/${requestId}`) },
     async confirmCartAction(actionId) { authenticated(); return mutationResult(confirmationSchema, await http.post(`/ai/cart-actions/${encodeURIComponent(actionId)}/confirm`)) },
   }
 }

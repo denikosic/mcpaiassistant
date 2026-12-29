@@ -6,7 +6,7 @@ import { requestGate, conversationTitle } from '../utils/conversations.js';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { t } from '../i18n/bs.js';
 import { useRef, useState, useEffect, useEffectEvent } from 'react';
-import { Send, PanelLeft, MoreHorizontal, Trash2, X, Maximize2, Minimize2 } from 'lucide-react';
+import { ArrowUp, Square, PanelLeft, MoreHorizontal, Trash2, X, Maximize2, Minimize2 } from 'lucide-react';
 import OllamaIcon from '../components/OllamaIcon.jsx';
 import { useApp } from '../app/context';
 import { service, isMock } from '../services';
@@ -77,6 +77,7 @@ function ConversationChat({ user, compact, close, expand, minimize }) {
   const [conversations, setConversations] = useState([]);
   const [active, setActive] = useState(null), [messages, setMessages] = useState([]);
   const [input, setInput] = useState(''), [busyId, setBusyId] = useState(null);
+  const [stopping, setStopping] = useState(false), [stopped, setStopped] = useState(null);
   const [loading, setLoading] = useState(true), [error, setError] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false), [deleting, setDeleting] = useState(null);
@@ -97,6 +98,7 @@ function ConversationChat({ user, compact, close, expand, minimize }) {
   const activeRef = useRef(null), sending = useRef(false), alive = useRef(true);
   const listGate = useRef(requestGate());
   const gate = useRef(requestGate()), handled = useRef(new Set()), retry = useRef(null);
+  const abort = useRef(null);
   const drawer = useRef(null), confirm = useRef(null), scroll = useRef(null), nearBottom = useRef(true);
   const local = useRef(read(storage, []));
   const client = useRef(isMock ? {
@@ -110,7 +112,7 @@ function ConversationChat({ user, compact, close, expand, minimize }) {
   } : service).current;
   const refresh = async () => { const version = listGate.current.next(); const list = await client.conversations(); if (alive.current && listGate.current.current(version)) setConversations(list) };
   const select = async id => {
-    const version = gate.current.next(); activeRef.current = id; setActive(id); setMessages([]); setError('');
+    const version = gate.current.next(); activeRef.current = id; setActive(id); setMessages([]); setError(''); setStopped(null);
     setInput(''); setHistoryOpen(false); drawer.current?.close(); nearBottom.current = true;
     write(`${storage}.active`, id);
     if (!id) { setLoading(false); return }
@@ -137,11 +139,27 @@ function ConversationChat({ user, compact, close, expand, minimize }) {
   }, []);
   useEffect(() => {
     if (nearBottom.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [messages, busyId, loading, compact]);
+  }, [messages, busyId, stopped, loading, compact]);
+  const settleStopped = async (id, prompt, savedCount) => {
+    const { requestId } = retry.current;
+    retry.current = null;
+    let detail;
+    try {
+      await service.cancelChat(id, requestId);
+      detail = await client.conversation(id);
+    } catch { detail = null }
+    if (alive.current && activeRef.current === id) {
+      if (detail?.messages.length > savedCount) setMessages(detail.messages);
+      else { setStopped(requestId); setInput(prompt) }
+    }
+    await refresh().catch(() => {});
+  };
   const send = async (prompt, options = {}) => {
     if (!prompt.trim() || sending.current || loading) return;
     sending.current = true;
     let id = activeRef.current;
+    const controller = new AbortController();
+    const previous = messages.filter(m => m.id !== stopped);
     const initialView = gate.current.next();
     setError(''); setInput(''); nearBottom.current = true;
     try {
@@ -153,11 +171,11 @@ function ConversationChat({ user, compact, close, expand, minimize }) {
       const requestId = retry.current?.id === id && retry.current?.prompt === prompt && JSON.stringify(retry.current.options) === JSON.stringify(options)
         ? retry.current.requestId : crypto.randomUUID();
       retry.current = { id, prompt, requestId, options };
-      setBusyId(id);
+      abort.current = controller; setBusyId(id);
       const userMessage = { id: requestId, role: 'user', content: prompt };
-      setMessages(current => [...current, userMessage]);
-      const response = await service.chat(prompt, { ...options, conversationId: isMock ? undefined : id, requestId,
-        history: messages.map(({ role, content }) => ({ role, content })) });
+      setStopped(null); setMessages([...previous, userMessage]);
+      const response = await service.chat(prompt, { ...options, conversationId: isMock ? undefined : id, requestId, signal: controller.signal,
+        history: previous.map(({ role, content }) => ({ role, content })) });
       if (!alive.current) return;
       if (isMock) {
         const c = local.current.find(c => c.id === id);
@@ -169,12 +187,14 @@ function ConversationChat({ user, compact, close, expand, minimize }) {
       }
       await refresh();
     } catch (e) {
-      if (alive.current && activeRef.current === id) {
+      if (controller.signal.aborted) await settleStopped(id, prompt, previous.length);
+      else if (alive.current && activeRef.current === id) {
         setMessages(current => current.filter(m => m.id !== retry.current?.requestId));
         setError(errorMessage(e)); setInput(prompt);
       }
-    } finally { sending.current = false; if (alive.current) setBusyId(null) }
+    } finally { sending.current = false; abort.current = null; if (alive.current) { setBusyId(null); setStopping(false) } }
   };
+  const stop = () => { setStopping(true); abort.current?.abort() };
   const remove = async () => {
     if (deleteBusy) return;
     setDeleteBusy(true); setDeleteError(''); listGate.current.next();
@@ -212,8 +232,9 @@ function ConversationChat({ user, compact, close, expand, minimize }) {
         {loading ? <p role="status">Učitavam razgovor...</p> : !messages.length && (compact ? <div className="widget-greeting">Zdravo! Ja sam AIShop asistent. Kako vam mogu pomoći pri kupovini?</div> : <div className="chat-welcome"><span className="ai-orb"><OllamaIcon size={35} /></span><h2>{t('What are we finding today?')}</h2><p>{t('Tell me about your needs, your budget, or that thing you’ve had your eye on.')}</p><div className="suggested-prompts">{['Koje laptope imate u ponudi?', 'Koje slušalice mogu kupiti za 50KM?'].map(prompt => <button key={prompt} disabled={busyId !== null} onClick={() => void send(prompt)}>{prompt}</button>)}</div></div>)}
         {messages.map(m => <div key={m.id} className={`message message-${m.role}`}><span className="message-avatar">{m.role === 'assistant' ? <OllamaIcon size={17} /> : user?.firstName?.[0] ?? t('You')}</span><div><span className="message-author">{m.role === 'assistant' ? t('AIShop Assistant') : t('You')}</span><p>{m.content}</p>{m.pendingActions?.map(action => <PendingCartAction key={action.actionId} action={action} update={patch => setMessages(current => current.map(message => message.id === m.id ? { ...message, pendingActions: message.pendingActions.map(item => item.actionId === action.actionId ? { ...item, ...patch } : item) } : message))} />)}{!!m.products?.length && <div className="recommendations">{m.products.map(p => <ProductCard key={p.id} product={p} />)}</div>}</div></div>)}
         {busyId !== null && busyId === active && <div className="message"><span className="assistant-icon"><OllamaIcon size={18} /></span><AiStatus /></div>}
+        {stopped && <div className="chat-stopped" role="status">Vi ste zaustavili ovaj odgovor</div>}
         {error && <div className="form-error" role="alert">{error}<button onClick={() => { if (retry.current?.id === active) void send(retry.current.prompt, retry.current.options); else if (active) void select(active); else void refresh().catch(e => setError(errorMessage(e))) }}>Pokušaj ponovo</button></div>}
-      </div><form className="chat-input" onSubmit={e => { e.preventDefault(); void send(input) }}><input aria-label={t('Message the shopping assistant')} value={input} onChange={e => setInput(e.target.value)} placeholder={compact ? 'Pitajte AI asistenta...' : t('I’m looking for something that…')} maxLength={2000} disabled={busyId !== null || loading} /><button className="btn" aria-label={t('Send message')} disabled={busyId !== null || loading || !input.trim()}><Send size={19} /></button></form><p className="chat-disclaimer">{compact ? 'AI asistent može pogriješiti. Provjerite važne informacije prije kupovine.' : 'AI asistent može napraviti grešku. Provjerite važne informacije prije donošenja odluke o kupovini.'}</p></div>
+      </div><form className="chat-input" onSubmit={e => { e.preventDefault(); void send(input) }}><input aria-label={t('Message the shopping assistant')} value={input} onChange={e => setInput(e.target.value)} placeholder={compact ? 'Pitajte AI asistenta...' : t('I’m looking for something that…')} maxLength={2000} disabled={busyId !== null || loading} />{busyId !== null && busyId === active ? <button key="stop" type="button" className="btn" aria-label={t('Stop response')} disabled={stopping} onClick={stop}><Square size={14} fill="currentColor" /></button> : <button key="send" className="btn" aria-label={t('Send message')} disabled={busyId !== null || loading || !input.trim()}><ArrowUp size={22} /></button>}</form><p className="chat-disclaimer">{compact ? 'AI asistent može pogriješiti. Provjerite važne informacije prije kupovine.' : 'AI asistent može napraviti grešku. Provjerite važne informacije prije donošenja odluke o kupovini.'}</p></div>
     </div><dialog ref={confirm} className="conversation-confirm" aria-labelledby="delete-conversation-title" onCancel={e => { if (deleteBusy) e.preventDefault(); else setDeleting(null) }}><h2 id="delete-conversation-title">Želite li obrisati ovaj razgovor?</h2><p>Razgovor i njegove poruke bit će trajno obrisani.</p>{deleteError && <p role="alert" className="form-error">{deleteError}</p>}<div className="pending-actions"><button className="btn secondary" disabled={deleteBusy} onClick={() => { confirm.current.close(); setDeleting(null) }}>Odustani</button><button className="btn" disabled={deleteBusy} onClick={() => void remove()}>{deleteBusy ? 'Brisanje...' : 'Obriši'}</button></div></dialog>
   </div>;
 }

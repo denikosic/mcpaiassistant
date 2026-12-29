@@ -62,4 +62,11 @@ public class AiConversationController {
     return service.send(
         user, id, jwt.getTokenValue(), request, requestId == null ? UUID.randomUUID() : requestId);
   }
+
+  @DeleteMapping("/{id}/chat/{requestId}")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void cancel(
+      @AuthenticationPrincipal Jwt jwt, @PathVariable long id, @PathVariable UUID requestId) {
+    service.cancel(CurrentUser.id(jwt), id, requestId);
+  }
 }
